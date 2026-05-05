@@ -1,0 +1,366 @@
+{
+  "info": {
+    "_postman_id": "sos-emergency-collection",
+    "name": "SOS Emergency Component API",
+    "description": "Complete API for SOS Emergency Response System (Backend: NestJS, Database: SQLite/PostgreSQL)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Request OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"+97699112233\",\n  \"name\": \"Student Alice\",\n  \"role\": \"STUDENT\"\n}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/auth/request-otp",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["auth", "request-otp"]
+            },
+            "description": "Request OTP for a phone number. Role can be: STUDENT, TEACHER, SECURITY_GUARD, ADMIN"
+          }
+        },
+        {
+          "name": "Verify OTP",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"+97699112233\",\n  \"code\": \"928274\"\n}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/auth/verify-otp",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["auth", "verify-otp"]
+            },
+            "description": "Verify OTP code and get JWT tokens. Returns accessToken and refreshToken."
+          }
+        },
+        {
+          "name": "Refresh Token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...\"\n}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/auth/refresh",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["auth", "refresh"]
+            },
+            "description": "Refresh access token using refresh token. Returns new accessToken and refreshToken. Old refresh token is revoked."
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...\"\n}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/auth/logout",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["auth", "logout"]
+            },
+            "description": "Logout by revoking the refresh token."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "Get My Profile",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "http://127.0.0.1:3000/users/me",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["users", "me"]
+            },
+            "description": "Get current user profile. Requires JWT token."
+          }
+        },
+        {
+          "name": "Update Location",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lat\": 47.9200,\n  \"lng\": 106.9200\n}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/users/me/location",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["users", "me", "location"]
+            },
+            "description": "Update current user's GPS location. Lat: -90 to 90, Lng: -180 to 180"
+          }
+        },
+        {
+          "name": "Update FCM Token",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fcmToken\": \"firebase-push-token-here\"\n}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/users/me/fcm-token",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["users", "me", "fcm-token"]
+            },
+            "description": "Update FCM token for push notifications."
+          }
+        }
+      ]
+    },
+    {
+      "name": "SOS",
+      "item": [
+        {
+          "name": "Trigger SOS",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lat\": 47.9200,\n  \"lng\": 106.9200,\n  \"message\": \"Violence detected in Area A\"\n}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/sos/trigger",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["sos", "trigger"]
+            },
+            "description": "Create SOS request. Only STUDENT role can trigger. Returns nearby responders within 1km. Rate limited: 1 per 30 seconds."
+          }
+        },
+        {
+          "name": "Get Active SOS",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "http://127.0.0.1:3000/sos/active",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["sos", "active"]
+            },
+            "description": "Get list of active SOS requests (PENDING or RESPONDING status). Only TEACHER, SECURITY_GUARD, ADMIN roles can access."
+          }
+        },
+        {
+          "name": "Get SOS History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "http://127.0.0.1:3000/sos/history",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["sos", "history"]
+            },
+            "description": "Get SOS history. RBAC: STUDENT sees own SOS, others see all."
+          }
+        },
+        {
+          "name": "Respond to SOS",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/sos/sos-123/respond",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["sos", "sos-123", "respond"]
+            },
+            "description": "Mark SOS as RESPONDING. Only TEACHER, SECURITY_GUARD, ADMIN roles can respond. Replace 'sos-123' with actual SOS ID."
+          }
+        },
+        {
+          "name": "Resolve SOS",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "http://127.0.0.1:3000/sos/sos-123/resolve",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["sos", "sos-123", "resolve"]
+            },
+            "description": "Mark SOS as RESOLVED. Only TEACHER, SECURITY_GUARD, ADMIN roles can resolve. Replace 'sos-123' with actual SOS ID."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Audit",
+      "item": [
+        {
+          "name": "Get Audit Logs",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "http://127.0.0.1:3000/audit-logs",
+              "protocol": "http",
+              "host": ["127", "0", "0", "1"],
+              "port": "3000",
+              "path": ["audit-logs"]
+            },
+            "description": "Get audit log entries. Only ADMIN role can access. Returns all mutations (POST, PATCH, DELETE) with IP, user-agent, metadata."
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "accessToken",
+      "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+      "type": "string",
+      "description": "JWT access token (obtained from /auth/verify-otp)"
+    },
+    {
+      "key": "refreshToken",
+      "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+      "type": "string",
+      "description": "JWT refresh token (obtained from /auth/verify-otp)"
+    },
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:3000",
+      "type": "string",
+      "description": "Base URL of the API server"
+    }
+  ]
+}

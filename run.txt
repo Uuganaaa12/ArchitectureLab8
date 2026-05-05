@@ -1,0 +1,12 @@
+cd backend 
+npm start
+
+
+
+cd mobile 
+flutter run -d chrome
+
+
+
+cd backend           
+npx prisma studio

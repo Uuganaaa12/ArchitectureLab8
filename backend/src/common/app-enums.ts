@@ -1,0 +1,13 @@
+export enum Role {
+  STUDENT = 'STUDENT',
+  TEACHER = 'TEACHER',
+  SECURITY_GUARD = 'SECURITY_GUARD',
+  ADMIN = 'ADMIN',
+}
+
+export enum SosStatus {
+  PENDING = 'PENDING',
+  RESPONDING = 'RESPONDING',
+  RESOLVED = 'RESOLVED',
+  CANCELLED = 'CANCELLED',
+}

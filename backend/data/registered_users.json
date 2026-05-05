@@ -1,0 +1,6 @@
+[
+  { "phone": "+97699887766", "role": "STUDENT" },
+  { "phone": "+97699112244", "role": "TEACHER" },
+  { "phone": "+97699223344", "role": "SECURITY_GUARD" },
+  { "phone": "+97699001122", "role": "ADMIN" }
+]

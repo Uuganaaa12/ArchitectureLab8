@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+.env.local
+.cache
+.DS_Store
+/.idea
+.vscode
+backend/node_modules/
+mobile/.dart_tool/
+mobile/build/
+/.history

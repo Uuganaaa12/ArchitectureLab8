@@ -1,0 +1,1436 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:html' as html;
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:http/http.dart' as http;
+import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _backendBases = [
+  'http://127.0.0.1:3000',
+  'http://localhost:3000',
+  'http://10.0.2.2:3000',
+];
+const _osmUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+
+// ─── API ─────────────────────────────────────────────────────────────────────
+class Api {
+  static Map<String, String> _h(String? token) => {
+        'Content-Type': 'application/json',
+        if (token != null) 'Authorization': 'Bearer $token',
+      };
+
+  static Future<http.Response> _try(
+      Future<http.Response> Function(String base) fn) async {
+    Object? lastErr;
+    for (final base in _backendBases) {
+      try {
+        return await fn(base).timeout(const Duration(seconds: 8));
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw Exception('Backend холбогдсонгүй: $lastErr');
+  }
+
+  static Future<http.Response> post(String path, Object body,
+          {String? token}) =>
+      _try((b) => http.post(Uri.parse('$b$path'),
+          headers: _h(token), body: jsonEncode(body)));
+
+  static Future<http.Response> patch(String path, Object body,
+          {String? token}) =>
+      _try((b) => http.patch(Uri.parse('$b$path'),
+          headers: _h(token), body: jsonEncode(body)));
+
+  static Future<http.Response> get(String path, {String? token}) =>
+      _try((b) => http.get(Uri.parse('$b$path'), headers: _h(token)));
+}
+
+// ─── Session ─────────────────────────────────────────────────────────────────
+class Session {
+  final String token, phone, role;
+  const Session({required this.token, required this.phone, required this.role});
+
+  bool get isResponder =>
+      role == 'TEACHER' || role == 'SECURITY_GUARD' || role == 'ADMIN';
+
+  static Future<Session?> load() async {
+    final p = await SharedPreferences.getInstance();
+    final t = p.getString('t'), ph = p.getString('ph'), r = p.getString('r');
+    if (t == null || ph == null || r == null) return null;
+    return Session(token: t, phone: ph, role: r);
+  }
+
+  Future<void> save() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('t', token);
+    await p.setString('ph', phone);
+    await p.setString('r', role);
+  }
+
+  static Future<void> clear() async {
+    final p = await SharedPreferences.getInstance();
+    await p.remove('t');
+    await p.remove('ph');
+    await p.remove('r');
+  }
+}
+
+// ─── Geolocation (web) ───────────────────────────────────────────────────────
+Future<LatLng?> detectLocation() async {
+  try {
+    final pos = await html.window.navigator.geolocation.getCurrentPosition(
+      enableHighAccuracy: true,
+      timeout: const Duration(seconds: 15),
+      maximumAge: Duration.zero,
+    );
+    return LatLng(
+      pos.coords!.latitude!.toDouble(),
+      pos.coords!.longitude!.toDouble(),
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+String formatPhone(String? phone) {
+  if (phone == null) return '—';
+  if (phone.startsWith('+976')) return phone.substring(4);
+  return phone;
+}
+
+// ─── Shared widgets ───────────────────────────────────────────────────────────
+Widget statusChip(String status) {
+  final colors = {
+    'PENDING': Colors.orange,
+    'RESPONDING': Colors.blue,
+    'RESOLVED': Colors.green,
+    'CANCELLED': Colors.grey,
+  };
+  final labels = {
+    'PENDING': 'Хүлээгдэж байна',
+    'RESPONDING': 'Хариу өгч байна',
+    'RESOLVED': 'Шийдвэрлэгдсэн',
+    'CANCELLED': 'Цуцлагдсан',
+  };
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    decoration: BoxDecoration(
+      color: colors[status] ?? Colors.grey,
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Text(
+      labels[status] ?? status,
+      style: const TextStyle(
+          color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+    ),
+  );
+}
+
+// ─── SosMap ──────────────────────────────────────────────────────────────────
+class SosMap extends StatelessWidget {
+  final LatLng center;
+  final double height;
+  final void Function(LatLng)? onTap;
+  final LatLng? myLocation;
+
+  const SosMap({
+    super.key,
+    required this.center,
+    this.height = 220,
+    this.onTap,
+    this.myLocation,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: height,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: FlutterMap(
+          options: MapOptions(
+            initialCenter: center,
+            initialZoom: 16,
+            onTap: onTap != null ? (_, p) => onTap!(p) : null,
+          ),
+          children: [
+            TileLayer(
+              urlTemplate: _osmUrl,
+              userAgentPackageName: 'mn.edu.sos_mobile',
+            ),
+            MarkerLayer(
+              markers: [
+                // SOS байршил — улаан тэмдэг
+                Marker(
+                  point: center,
+                  child: const Icon(Icons.location_on,
+                      color: Colors.red, size: 40),
+                ),
+                // Багшийн байршил — "Та" label + цэнхэр цэг
+                if (myLocation != null)
+                  Marker(
+                    point: myLocation!,
+                    width: 44,
+                    height: 52,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.blue,
+                            borderRadius: BorderRadius.circular(8),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.blue.withValues(alpha: 0.4),
+                                blurRadius: 4,
+                                spreadRadius: 1,
+                              ),
+                            ],
+                          ),
+                          child: const Text('Та',
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold)),
+                        ),
+                        const SizedBox(height: 2),
+                        Container(
+                          width: 14,
+                          height: 14,
+                          decoration: BoxDecoration(
+                            color: Colors.blue,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 2.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─── main ────────────────────────────────────────────────────────────────────
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const SosApp());
+}
+
+class SosApp extends StatelessWidget {
+  const SosApp({super.key});
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'SOS Emergency',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(seedColor: Colors.red),
+          useMaterial3: true,
+        ),
+        home: const AppShell(),
+      );
+}
+
+// ─── AppShell ────────────────────────────────────────────────────────────────
+class AppShell extends StatefulWidget {
+  const AppShell({super.key});
+
+  @override
+  State<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends State<AppShell> {
+  Session? _session;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    Session.load().then((s) => setState(() {
+          _session = s;
+          _loading = false;
+        }));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (_session == null) {
+      return LoginPage(onLogin: (s) => setState(() => _session = s));
+    }
+    return MainPage(
+      session: _session!,
+      onLogout: () async {
+        await Session.clear();
+        setState(() => _session = null);
+      },
+    );
+  }
+}
+
+// ─── LoginPage ────────────────────────────────────────────────────────────────
+class LoginPage extends StatefulWidget {
+  final void Function(Session) onLogin;
+  const LoginPage({super.key, required this.onLogin});
+
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  final _phoneCtrl = TextEditingController();
+  final _otpCtrl = TextEditingController();
+  bool _otpSent = false, _loading = false;
+  String _msg = '';
+  bool _isError = false;
+
+  void _show(String msg, {bool error = false}) =>
+      setState(() {
+        _msg = msg;
+        _isError = error;
+      });
+
+  Future<void> _requestOtp() async {
+    final phone = _phoneCtrl.text.trim();
+    if (phone.isEmpty) return;
+    setState(() => _loading = true);
+    try {
+      final res = await Api.post('/auth/request-otp', {'phone': phone});
+      if (res.statusCode == 201 || res.statusCode == 200) {
+        setState(() => _otpSent = true);
+        _show('OTP код илгээгдлээ. Backend консолоос шалгана уу.');
+      } else {
+        _show('Алдаа: ${res.body}', error: true);
+      }
+    } catch (e) {
+      _show('Холболтын алдаа: $e', error: true);
+    } finally {
+      setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _verify() async {
+    final phone = _phoneCtrl.text.trim();
+    final code = _otpCtrl.text.trim();
+    if (phone.isEmpty || code.isEmpty) return;
+    setState(() => _loading = true);
+    try {
+      final res =
+          await Api.post('/auth/verify-otp', {'phone': phone, 'code': code});
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        final data = jsonDecode(res.body);
+        final s = Session(
+          token: data['accessToken'] ?? '',
+          phone: phone,
+          role: data['user']?['role'] ?? 'STUDENT',
+        );
+        await s.save();
+        widget.onLogin(s);
+      } else {
+        _show('OTP буруу байна', error: true);
+      }
+    } catch (e) {
+      _show('Алдаа: $e', error: true);
+    } finally {
+      setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(Icons.emergency_share, size: 72, color: Colors.red),
+                const SizedBox(height: 8),
+                Text(
+                  'SOS Emergency',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context)
+                      .textTheme
+                      .headlineMedium
+                      ?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Сургуулийн аюулгүй байдлын систем',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.copyWith(color: Colors.grey),
+                ),
+                const SizedBox(height: 36),
+                TextField(
+                  controller: _phoneCtrl,
+                  enabled: !_otpSent,
+                  decoration: const InputDecoration(
+                    labelText: 'Утасны дугаар',
+                    hintText: '+97699xxxxxx',
+                    prefixIcon: Icon(Icons.phone),
+                    border: OutlineInputBorder(),
+                  ),
+                  keyboardType: TextInputType.phone,
+                ),
+                const SizedBox(height: 12),
+                if (!_otpSent)
+                  FilledButton.icon(
+                    onPressed: _loading ? null : _requestOtp,
+                    icon: _loading
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.send),
+                    label: const Text('OTP код авах'),
+                  ),
+                if (_otpSent) ...[
+                  const SizedBox(height: 4),
+                  TextField(
+                    controller: _otpCtrl,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      labelText: '6 оронтой OTP код',
+                      prefixIcon: Icon(Icons.lock_outline),
+                      border: OutlineInputBorder(),
+                    ),
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                  ),
+                  FilledButton.icon(
+                    onPressed: _loading ? null : _verify,
+                    icon: _loading
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.login),
+                    label: const Text('Нэвтрэх'),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _otpSent = false;
+                      _otpCtrl.clear();
+                      _msg = '';
+                    }),
+                    child: const Text('← Дугаар өөрчлөх'),
+                  ),
+                ],
+                if (_msg.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: _isError ? Colors.red.shade50 : Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                          color: _isError
+                              ? Colors.red.shade200
+                              : Colors.green.shade200),
+                    ),
+                    child: Text(
+                      _msg,
+                      style: TextStyle(
+                          color: _isError
+                              ? Colors.red.shade700
+                              : Colors.green.shade700),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _phoneCtrl.dispose();
+    _otpCtrl.dispose();
+    super.dispose();
+  }
+}
+
+// ─── MainPage ────────────────────────────────────────────────────────────────
+class MainPage extends StatefulWidget {
+  final Session session;
+  final VoidCallback onLogout;
+  const MainPage({super.key, required this.session, required this.onLogout});
+
+  @override
+  State<MainPage> createState() => _MainPageState();
+}
+
+class _MainPageState extends State<MainPage> {
+  int _tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.session;
+    return Scaffold(
+      appBar: AppBar(
+        title: Row(children: [
+          const Icon(Icons.emergency, color: Colors.red),
+          const SizedBox(width: 8),
+          Text(s.phone, style: const TextStyle(fontSize: 15)),
+        ]),
+        actions: [
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: s.isResponder ? Colors.blue : Colors.orange,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(s.role,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold)),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            icon: const Icon(Icons.logout),
+            onPressed: widget.onLogout,
+            tooltip: 'Гарах',
+          ),
+        ],
+      ),
+      bottomNavigationBar: s.isResponder
+          ? NavigationBar(
+              selectedIndex: _tab,
+              onDestinationSelected: (i) => setState(() => _tab = i),
+              destinations: const [
+                NavigationDestination(
+                    icon: Icon(Icons.notifications_active),
+                    label: 'Идэвхтэй SOS'),
+                NavigationDestination(
+                    icon: Icon(Icons.history), label: 'Түүх'),
+              ],
+            )
+          : null,
+      body: s.isResponder
+          ? IndexedStack(
+              index: _tab,
+              children: [ActiveSosTab(session: s), HistoryTab(session: s)],
+            )
+          : StudentSosTab(session: s),
+    );
+  }
+}
+
+// ─── StudentSosTab ────────────────────────────────────────────────────────────
+class StudentSosTab extends StatefulWidget {
+  final Session session;
+  const StudentSosTab({super.key, required this.session});
+
+  @override
+  State<StudentSosTab> createState() => _StudentSosTabState();
+}
+
+enum _SosState { idle, pending, responding, resolved }
+
+class _StudentSosTabState extends State<StudentSosTab> {
+  LatLng? _location;
+  bool _locating = true;
+  String? _floor;
+  final _msgCtrl = TextEditingController(text: 'Тусламж хэрэгтэй байна!');
+  String _errorMsg = '';
+  _SosState _sosState = _SosState.idle;
+  String? _activeSosId;
+  Timer? _pollTimer;
+  final _floors = ['1', '2', '3', '4', '5', 'Подвал'];
+
+  @override
+  void initState() {
+    super.initState();
+    _autoDetect();
+  }
+
+  Future<void> _autoDetect() async {
+    setState(() => _locating = true);
+    final loc = await detectLocation();
+    if (mounted) {
+      setState(() {
+        if (loc != null) _location = loc;
+        _locating = false;
+      });
+    }
+  }
+
+  Future<void> _sendSos() async {
+    if (_location == null) return;
+    setState(() => _errorMsg = '');
+    try {
+      final body = <String, dynamic>{
+        'lat': _location!.latitude,
+        'lng': _location!.longitude,
+        'message': _msgCtrl.text,
+        if (_floor != null) 'floor': _floor,
+      };
+      final res =
+          await Api.post('/sos/trigger', body, token: widget.session.token);
+      if (res.statusCode == 201 || res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        _activeSosId = data['request']?['id'];
+        setState(() => _sosState = _SosState.pending);
+        _startPolling();
+      } else {
+        setState(() => _errorMsg = 'Алдаа: ${res.statusCode}');
+      }
+    } catch (e) {
+      setState(() => _errorMsg = 'Холболтын алдаа: $e');
+    }
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer =
+        Timer.periodic(const Duration(seconds: 5), (_) => _pollSosStatus());
+  }
+
+  Future<void> _pollSosStatus() async {
+    if (_activeSosId == null || !mounted) return;
+    try {
+      final res =
+          await Api.get('/sos/history', token: widget.session.token);
+      if (res.statusCode == 200 && mounted) {
+        final list = jsonDecode(res.body) as List;
+        final sos = list.cast<Map<String, dynamic>>().firstWhere(
+              (s) => s['id'] == _activeSosId,
+              orElse: () => {},
+            );
+        if (sos.isEmpty) return;
+        final status = sos['status'] as String;
+        if (status == 'RESPONDING' && _sosState == _SosState.pending) {
+          setState(() => _sosState = _SosState.responding);
+        } else if (status == 'RESOLVED' || status == 'CANCELLED') {
+          _pollTimer?.cancel();
+          setState(() => _sosState = _SosState.resolved);
+          // 4 секундын дараа дахин sos илгээх боломжтой болно
+          Future.delayed(const Duration(seconds: 4), () {
+            if (mounted) {
+              setState(() {
+                _sosState = _SosState.idle;
+                _activeSosId = null;
+              });
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _msgCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // GPS тодорхойлогдохоос өмнө loading дэлгэц харуулна
+    if (_location == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 20),
+            const Text('Байршил тодорхойлж байна...',
+                style: TextStyle(fontSize: 15)),
+            const SizedBox(height: 8),
+            const Text('Browser-т байршил зөвшөөрнө үү',
+                style: TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 24),
+            TextButton.icon(
+              onPressed: _locating ? null : _autoDetect,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Дахин оролдох'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Map card
+          Card(
+            clipBehavior: Clip.antiAlias,
+            elevation: 2,
+            child: Column(
+              children: [
+                Stack(
+                  children: [
+                    // onTap байхгүй — сурагч байршлаа өөрчлөх боломжгүй
+                    SosMap(center: _location!, height: 270),
+                    Positioned(
+                      top: 10,
+                      right: 10,
+                      child: FloatingActionButton.small(
+                        heroTag: 'locate',
+                        onPressed: _locating ? null : _autoDetect,
+                        tooltip: 'Байршил шинэчлэх',
+                        backgroundColor: Colors.white,
+                        child: _locating
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.my_location, color: Colors.blue),
+                      ),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.gps_fixed, size: 14, color: Colors.blue),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '${_location!.latitude.toStringAsFixed(6)}, '
+                          '${_location!.longitude.toStringAsFixed(6)}',
+                          style:
+                              const TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Floor selector
+          DropdownButtonFormField<String>(
+            initialValue: _floor,
+            decoration: const InputDecoration(
+              labelText: 'Давхар',
+              prefixIcon: Icon(Icons.stairs),
+              border: OutlineInputBorder(),
+            ),
+            items: [
+              const DropdownMenuItem(value: null, child: Text('— Сонгох —')),
+              ..._floors.map((f) =>
+                  DropdownMenuItem(value: f, child: Text('$f давхар'))),
+            ],
+            onChanged: (v) => setState(() => _floor = v),
+          ),
+          const SizedBox(height: 12),
+
+          // Message
+          TextField(
+            controller: _msgCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Мэдэгдэл',
+              prefixIcon: Icon(Icons.message_outlined),
+              border: OutlineInputBorder(),
+            ),
+            maxLines: 2,
+          ),
+          const SizedBox(height: 20),
+
+          // SOS button — state-д тулгуурласан
+          _buildSosButton(),
+
+          if (_errorMsg.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.red.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.red.shade200),
+              ),
+              child: Row(children: [
+                Icon(Icons.error_outline, color: Colors.red.shade700),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: Text(_errorMsg,
+                        style: TextStyle(color: Colors.red.shade700))),
+              ]),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSosButton() {
+    switch (_sosState) {
+      case _SosState.idle:
+        return SizedBox(
+          height: 60,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: _sendSos,
+            icon: const Icon(Icons.emergency_share, size: 28),
+            label: const Text('SOS ИЛГЭЭХ',
+                style:
+                    TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+        );
+
+      case _SosState.pending:
+        return Container(
+          height: 60,
+          decoration: BoxDecoration(
+            color: Colors.orange.shade600,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white)),
+              SizedBox(width: 12),
+              Text('Тусламж хайж байна...',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold)),
+            ],
+          ),
+        );
+
+      case _SosState.responding:
+        return Container(
+          height: 60,
+          decoration: BoxDecoration(
+            color: Colors.blue.shade600,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.directions_run, color: Colors.white, size: 26),
+              SizedBox(width: 10),
+              Text('Тусламж ирж байна!',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold)),
+            ],
+          ),
+        );
+
+      case _SosState.resolved:
+        return Container(
+          height: 60,
+          decoration: BoxDecoration(
+            color: Colors.green.shade600,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.check_circle, color: Colors.white, size: 26),
+              SizedBox(width: 10),
+              Text('Шийдэгдлээ',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold)),
+            ],
+          ),
+        );
+    }
+  }
+}
+
+// ─── ActiveSosTab ─────────────────────────────────────────────────────────────
+class ActiveSosTab extends StatefulWidget {
+  final Session session;
+  const ActiveSosTab({super.key, required this.session});
+
+  @override
+  State<ActiveSosTab> createState() => _ActiveSosTabState();
+}
+
+class _ActiveSosTabState extends State<ActiveSosTab> {
+  List<dynamic> _list = [];
+  Set<String> _knownIds = {};
+  Timer? _timer;
+  String _err = '';
+  LatLng? _myLocation;
+
+  @override
+  void initState() {
+    super.initState();
+    _requestNotificationPermission();
+    _detectMyLocation();
+    _fetch();
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) => _fetch());
+  }
+
+  Future<void> _requestNotificationPermission() async {
+    if (html.Notification.supported) {
+      await html.Notification.requestPermission();
+    }
+  }
+
+  Future<void> _detectMyLocation() async {
+    final loc = await detectLocation();
+    if (loc != null && mounted) setState(() => _myLocation = loc);
+  }
+
+  void _notifyNewSos(dynamic sos) {
+    if (!html.Notification.supported) return;
+    if (html.Notification.permission != 'granted') return;
+    final phone = sos['student']?['phone'] ?? 'Тодорхойгүй';
+    final floor = sos['floor'] != null ? ' · ${sos['floor']} давхар' : '';
+    html.Notification('🆘 Шинэ SOS!', body: '$phone$floor');
+  }
+
+  Future<void> _fetch() async {
+    try {
+      final res = await Api.get('/sos/active', token: widget.session.token);
+      if (res.statusCode == 200 && mounted) {
+        final data = jsonDecode(res.body);
+        final newList = data is List ? data : [];
+        // Шинэ SOS орж ирсэн бол мэдэгдэл явуулна
+        for (final sos in newList) {
+          final id = sos['id'] as String;
+          if (!_knownIds.contains(id)) _notifyNewSos(sos);
+        }
+        setState(() {
+          _list = newList;
+          _knownIds = newList.map<String>((s) => s['id'] as String).toSet();
+          _err = '';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _err = '$e');
+    }
+  }
+
+  Future<void> _resolve(String id) async {
+    try {
+      final res = await Api.patch('/sos/$id/resolve', {},
+          token: widget.session.token);
+      if (res.statusCode == 200 && mounted) await _fetch();
+    } catch (_) {}
+  }
+
+  Future<void> _respond(String id) async {
+    final prev = List.of(_list);
+    // optimistic update
+    setState(() {
+      _list = _list.map((s) {
+        if (s['id'] == id) {
+          final copy = Map<String, dynamic>.from(s);
+          copy['status'] = 'RESPONDING';
+          return copy;
+        }
+        return s;
+      }).toList();
+    });
+    try {
+      final res = await Api.patch('/sos/$id/respond', {},
+          token: widget.session.token);
+      if (res.statusCode == 200) {
+        await _fetch();
+      } else {
+        setState(() => _list = prev);
+      }
+    } catch (_) {
+      setState(() => _list = prev);
+    }
+  }
+
+  void _showDetail(dynamic sos) {
+    final lat = (sos['lat'] as num).toDouble();
+    final lng = (sos['lng'] as num).toDouble();
+    showDialog(
+      context: context,
+      builder: (_) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: SizedBox(
+          width: 520,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SosMap(center: LatLng(lat, lng), height: 300, myLocation: _myLocation),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Text(
+                        sos['student']?['phone'] ?? sos['id'].substring(0, 8),
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 16)),
+                      const Spacer(),
+                      statusChip(sos['status'] ?? 'PENDING'),
+                    ]),
+                    const Divider(height: 16),
+                    _infoRow(Icons.phone, 'Сурагч',
+                        formatPhone(sos['student']?['phone'])),
+                    _infoRow(Icons.stairs, 'Давхар',
+                        sos['floor'] ?? 'тодорхойгүй'),
+                    _infoRow(Icons.message_outlined, 'Мэдэгдэл',
+                        sos['message'] ?? '—'),
+                    if (sos['responder'] != null)
+                      _infoRow(Icons.person, 'Хариу өгч байна',
+                          formatPhone(sos['responder']?['phone']),
+                          color: Colors.blue),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Хаах')),
+                    if (sos['status'] == 'PENDING') ...[
+                      const SizedBox(width: 8),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: Colors.orange),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          _respond(sos['id']);
+                        },
+                        icon: const Icon(Icons.directions_run),
+                        label: const Text('Хариу өгөх'),
+                      ),
+                    ],
+                    if (sos['status'] == 'RESPONDING') ...[
+                      const SizedBox(width: 8),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: Colors.green),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          _resolve(sos['id']);
+                        },
+                        icon: const Icon(Icons.check_circle),
+                        label: const Text('Шийдвэрлэх'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _infoRow(IconData icon, String label, String value,
+      {Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 16, color: color ?? Colors.grey),
+          const SizedBox(width: 8),
+          Text('$label: ',
+              style: const TextStyle(
+                  fontWeight: FontWeight.w500, fontSize: 13)),
+          Expanded(
+            child: Text(value,
+                style: TextStyle(fontSize: 13, color: color)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        // Багшийн байршлын мэдээлэл + refresh товч
+        Container(
+          color: Colors.blue.shade50,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(
+            children: [
+              Icon(
+                _myLocation != null ? Icons.my_location : Icons.location_off,
+                size: 16,
+                color: _myLocation != null ? Colors.blue : Colors.grey,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _myLocation != null
+                      ? 'Таны байршил тодорхойлогдсон'
+                      : 'Байршил тодорхойлогдоогүй',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: _myLocation != null ? Colors.blue.shade700 : Colors.grey,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _detectMyLocation,
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('Шинэчлэх', style: TextStyle(fontSize: 12)),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: _fetch,
+            child: _list.isEmpty
+                ? ListView(
+                    children: [
+                      const SizedBox(height: 80),
+                      Icon(
+                        _err.isNotEmpty ? Icons.wifi_off : Icons.check_circle_outline,
+                        size: 64,
+                        color: _err.isNotEmpty ? Colors.red.shade300 : Colors.green.shade300,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        _err.isNotEmpty
+                            ? 'Холболтын алдаа: $_err'
+                            : 'Одоогоор идэвхтэй SOS байхгүй',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.grey),
+                      ),
+                    ],
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: _list.length,
+              itemBuilder: (_, i) {
+                final sos = _list[i];
+                final lat = (sos['lat'] as num).toDouble();
+                final lng = (sos['lng'] as num).toDouble();
+                final isPending = sos['status'] == 'PENDING';
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 14),
+                  elevation: isPending ? 4 : 1,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: isPending
+                        ? const BorderSide(color: Colors.orange, width: 2)
+                        : BorderSide.none,
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    children: [
+                      // Inline map preview — tap to open detail
+                      GestureDetector(
+                        onTap: () => _showDetail(sos),
+                        child: SosMap(
+                          center: LatLng(lat, lng),
+                          height: 170,
+                          myLocation: _myLocation,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(children: [
+                              Text(
+                                sos['student']?['phone'] ?? sos['id'].substring(0, 8),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14),
+                              ),
+                              const Spacer(),
+                              statusChip(sos['status'] ?? 'PENDING'),
+                            ]),
+                            const SizedBox(height: 6),
+                            if (sos['floor'] != null)
+                              Row(children: [
+                                const Icon(Icons.stairs,
+                                    size: 14, color: Colors.grey),
+                                const SizedBox(width: 4),
+                                Text('${sos['floor']} давхар',
+                                    style: const TextStyle(fontSize: 13)),
+                              ]),
+                            if (sos['message'] != null) ...[
+                              const SizedBox(height: 2),
+                              Row(children: [
+                                const Icon(Icons.message_outlined,
+                                    size: 14, color: Colors.grey),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    '${sos['message']}',
+                                    style: const TextStyle(fontSize: 13),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ]),
+                            ],
+                            if (sos['responder'] != null) ...[
+                              const SizedBox(height: 4),
+                              Row(children: [
+                                const Icon(Icons.person,
+                                    size: 14, color: Colors.blue),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '${sos['responder']['name']}',
+                                  style: const TextStyle(
+                                      fontSize: 13, color: Colors.blue),
+                                ),
+                              ]),
+                            ],
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                TextButton.icon(
+                                  onPressed: () => _showDetail(sos),
+                                  icon: const Icon(Icons.map, size: 16),
+                                  label: const Text('Газрын зураг'),
+                                ),
+                                if (isPending) ...[
+                                  const SizedBox(width: 8),
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                        backgroundColor: Colors.orange),
+                                    onPressed: () => _respond(sos['id']),
+                                    icon: const Icon(Icons.directions_run, size: 18),
+                                    label: const Text('Хариу өгөх'),
+                                  ),
+                                ],
+                                if (sos['status'] == 'RESPONDING') ...[
+                                  const SizedBox(width: 8),
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                        backgroundColor: Colors.green),
+                                    onPressed: () => _resolve(sos['id']),
+                                    icon: const Icon(Icons.check_circle, size: 18),
+                                    label: const Text('Шийдвэрлэх'),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
+// ─── HistoryTab ───────────────────────────────────────────────────────────────
+class HistoryTab extends StatefulWidget {
+  final Session session;
+  const HistoryTab({super.key, required this.session});
+
+  @override
+  State<HistoryTab> createState() => _HistoryTabState();
+}
+
+class _HistoryTabState extends State<HistoryTab> {
+  List<dynamic> _list = [];
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetch();
+  }
+
+  Future<void> _fetch() async {
+    setState(() => _loading = true);
+    try {
+      final res =
+          await Api.get('/sos/history', token: widget.session.token);
+      if (res.statusCode == 200 && mounted) {
+        final data = jsonDecode(res.body);
+        setState(() => _list = data is List ? data : []);
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _loading = false);
+  }
+
+  void _showDetail(dynamic sos) {
+    final lat = (sos['lat'] as num).toDouble();
+    final lng = (sos['lng'] as num).toDouble();
+    showDialog(
+      context: context,
+      builder: (_) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: SizedBox(
+          width: 520,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SosMap(center: LatLng(lat, lng), height: 280),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Text('SOS #${sos['id'].substring(0, 8)}',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 16)),
+                      const Spacer(),
+                      statusChip(sos['status'] ?? ''),
+                    ]),
+                    const Divider(height: 16),
+                    if (sos['floor'] != null)
+                      Text('Давхар: ${sos['floor']}',
+                          style: const TextStyle(fontSize: 13)),
+                    if (sos['message'] != null)
+                      Text('Мэдэгдэл: ${sos['message']}',
+                          style: const TextStyle(fontSize: 13)),
+                    Text('Координат: $lat, $lng',
+                        style: const TextStyle(fontSize: 13, color: Colors.grey)),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Хаах')),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RefreshIndicator(
+      onRefresh: _fetch,
+      child: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _list.isEmpty
+              ? ListView(
+                  children: const [
+                    SizedBox(height: 80),
+                    Icon(Icons.history, size: 64, color: Colors.grey),
+                    SizedBox(height: 16),
+                    Text('Түүх хоосон',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.grey)),
+                  ],
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: _list.length,
+                  itemBuilder: (_, i) {
+                    final sos = _list[i];
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        onTap: () => _showDetail(sos),
+                        leading: CircleAvatar(
+                          backgroundColor: Colors.red.shade50,
+                          child: const Icon(Icons.location_on,
+                              color: Colors.red),
+                        ),
+                        title: Row(children: [
+                          Text('SOS #${sos['id'].substring(0, 8)}',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w600)),
+                          const Spacer(),
+                          statusChip(sos['status'] ?? ''),
+                        ]),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const SizedBox(height: 4),
+                            if (sos['floor'] != null)
+                              Text('${sos['floor']} давхар',
+                                  style: const TextStyle(fontSize: 12)),
+                            if (sos['message'] != null)
+                              Text(
+                                '${sos['message']}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            const Text(
+                              'Газрын зураг харах →',
+                              style: TextStyle(
+                                  color: Colors.blue, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                        isThreeLine: true,
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}

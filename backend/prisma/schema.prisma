@@ -1,0 +1,82 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id              String    @id @default(uuid())
+  phone           String    @unique
+  passwordHash    String
+  name            String
+  role            String    @default("STUDENT")
+  fcmToken        String?
+  lastLat         Float?
+  lastLng         Float?
+  lastLocationAt  DateTime?
+  failedAttempts  Int       @default(0)
+  isLocked        Boolean   @default(false)
+  lockedUntil     DateTime?
+  createdAt       DateTime  @default(now())
+
+  otpCodes        OtpCode[]
+  refreshTokens   RefreshToken[]
+  sosCreated      SosRequest[] @relation("SosStudent")
+  sosResponded    SosRequest[] @relation("SosResponder")
+  auditLogs       AuditLog[]
+}
+
+model OtpCode {
+  id         String   @id @default(uuid())
+  userId     String
+  codeHash   String
+  expiresAt  DateTime
+  used       Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id])
+  @@index([userId, used])
+}
+
+model RefreshToken {
+  id         String   @id @default(uuid())
+  userId     String
+  tokenHash  String
+  expiresAt  DateTime
+  revoked    Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id])
+}
+
+model SosRequest {
+  id           String     @id @default(uuid())
+  studentId    String
+  lat          Float
+  lng          Float
+  floor        String?
+  status       String     @default("PENDING")
+  message      String?
+  responderId  String?
+  respondedAt  DateTime?
+  resolvedAt   DateTime?
+  createdAt    DateTime   @default(now())
+  student      User       @relation("SosStudent",   fields: [studentId],   references: [id])
+  responder    User?      @relation("SosResponder", fields: [responderId], references: [id])
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?
+  action     String
+  entity     String?
+  ip         String?
+  userAgent  String?
+  metadata   String?
+  createdAt  DateTime @default(now())
+  user       User?    @relation(fields: [userId], references: [id])
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+}
